@@ -257,26 +257,27 @@
       }
     }
 
+    function parseTimeAmPm(timeStr) {
+      if (!timeStr) return null;
+      const match = String(timeStr).trim().match(/^(\d{1,2}):(\d{2})\s*(am|pm)?$/i);
+      if (!match) return null;
+      let h = parseInt(match[1], 10);
+      let m = parseInt(match[2], 10);
+      const ampm = (match[3] || '').toUpperCase();
+      if (ampm === 'PM' && h !== 12) h += 12;
+      if (ampm === 'AM' && h === 12) h = 0;
+      return h * 60 + m; // minutes from midnight
+    }
+
     function calculateHoursWorked(arrivalStr, departureStr) {
       if (!arrivalStr || !departureStr) return 0;
       try {
-        const parseTime = (timeStr) => {
-          if (!timeStr) return null;
-          const match = String(timeStr).trim().match(/^(\d{1,2}):(\d{2})\s*(am|pm)?$/i);
-          if (!match) return null;
-          let h = parseInt(match[1], 10);
-          let m = parseInt(match[2], 10);
-          const ampm = (match[3] || '').toUpperCase();
-          if (ampm === 'PM' && h !== 12) h += 12;
-          if (ampm === 'AM' && h === 12) h = 0;
-          return h * 60 + m; // minutes from midnight
-        };
-        const arrMin = parseTime(arrivalStr);
-        const depMin = parseTime(departureStr);
+        const arrMin = parseTimeAmPm(arrivalStr);
+        const depMin = parseTimeAmPm(departureStr);
         if (arrMin !== null && depMin !== null) {
-          let diff = depMin - arrMin;
-          if (diff < 0) {
-            diff += 24 * 60; // Overnight shift
+          const diff = depMin - arrMin;
+          if (diff <= 0) {
+            return 0; // No overnight shifts recorded; flipped/same times return 0
           }
           return diff / 60;
         }
@@ -320,17 +321,26 @@
       };
 
       let totalHours = 0;
+      let hasInverted = false;
       const targetBaseName = getBaseName(employeeName);
       (allSignOffs || []).forEach(s => {
         if (getBaseName(s.name) === targetBaseName &&
           dateStrings.includes(s.dateStr)) {
+          if (s.arrivalTime && s.time && s.arrivalTime !== s.time) {
+            const aM = parseTimeAmPm(s.arrivalTime);
+            const dM = parseTimeAmPm(s.time);
+            if (aM !== null && dM !== null && dM < aM) {
+              hasInverted = true;
+            }
+          }
           totalHours += calculateHoursWorked(s.arrivalTime, s.time);
         }
       });
 
       return {
         hours: totalHours.toFixed(1),
-        rangeLabel: `Mon-${weekdays[targetDateObj.getDay()].substring(0, 3)}`
+        rangeLabel: `Mon-${weekdays[targetDateObj.getDay()].substring(0, 3)}`,
+        hasInverted: hasInverted
       };
     }
 
@@ -893,7 +903,7 @@
           const hoursDisplay = entryRow.querySelector('.hours-display-wrapper');
           if (hoursDisplay) {
             const res = calculateRunningWeeklyHours(name, role, dateStr, allSignOffsList);
-            hoursDisplay.innerHTML = `<span class="tag is-info is-medium" style="font-weight: 700; border-radius: 8px;">📊 ${res.hours} hrs <span style="font-size: 0.75rem; font-weight: 600; margin-left: 4px; opacity: 0.85;">(${res.rangeLabel})</span></span>`;
+            hoursDisplay.innerHTML = `<span class="tag is-info is-medium" style="font-weight: 700; border-radius: 8px;">📊 ${res.hours} hrs <span style="font-size: 0.75rem; font-weight: 600; margin-left: 4px; opacity: 0.85;">(${res.rangeLabel})</span></span>${res.hasInverted ? ` <span class="tag is-danger is-light" style="font-weight: 700; border-radius: 6px; font-size: 0.68rem; margin-left: 4px;" title="One or more shifts this week have departure earlier than arrival">⚠️ Flipped Shift</span>` : ''}`;
           }
           if (data && data.time) {
             content.classList.add('strikethrough');
@@ -1051,11 +1061,30 @@
           }
         }
 
+        // Sync inverted time warning badge
+        const existingFlipped = entryRow.querySelector('.inverted-warning-badge');
+        if (existingFlipped) existingFlipped.remove();
+        const curArr = data && data.arrivalTime ? data.arrivalTime : (arrivalTimeInput ? format24hToAmPm(arrivalTimeInput.value) : '');
+        const curDep = data && data.time ? data.time : (departureTimeInput ? format24hToAmPm(departureTimeInput.value) : '');
+        if (curArr && curDep && curArr !== curDep) {
+          const aMin = parseTimeAmPm(curArr);
+          const dMin = parseTimeAmPm(curDep);
+          if (aMin !== null && dMin !== null && dMin < aMin) {
+            const warnBadge = document.createElement('span');
+            warnBadge.className = 'tag is-danger is-light inverted-warning-badge';
+            warnBadge.style.cssText = 'font-weight:700; border-radius:6px; font-size:0.68rem; margin-left:6px; height:20px; align-self:center; cursor:help;';
+            warnBadge.title = `Warning: Departure (${curDep}) is earlier than Arrival (${curArr})!`;
+            warnBadge.textContent = '⚠️ Flipped';
+            const nameBadge = entryRow.querySelector('.name-badge') || entryRow.querySelector('.entry-content');
+            if (nameBadge) nameBadge.appendChild(warnBadge);
+          }
+        }
+
         // Sync running weekly hours badge if in hours view
         const hoursDisplay = entryRow.querySelector('.hours-display-wrapper');
         if (hoursDisplay) {
           const res = calculateRunningWeeklyHours(name, role, dateStr, allSignOffsList);
-          hoursDisplay.innerHTML = `<span class="tag is-info is-medium" style="font-weight: 700; border-radius: 8px;">📊 ${res.hours} hrs <span style="font-size: 0.75rem; font-weight: 600; margin-left: 4px; opacity: 0.85;">(${res.rangeLabel})</span></span>`;
+          hoursDisplay.innerHTML = `<span class="tag is-info is-medium" style="font-weight: 700; border-radius: 8px;">📊 ${res.hours} hrs <span style="font-size: 0.75rem; font-weight: 600; margin-left: 4px; opacity: 0.85;">(${res.rangeLabel})</span></span>${res.hasInverted ? ` <span class="tag is-danger is-light" style="font-weight: 700; border-radius: 6px; font-size: 0.68rem; margin-left: 4px;" title="One or more shifts this week have departure earlier than arrival">⚠️ Flipped Shift</span>` : ''}`;
         }
       });
     }
@@ -1670,6 +1699,25 @@
           await toggleDeparture(true, name, role, dateStr, targetId, newValue);
         }
       }
+
+      // Check for inverted times (departure earlier than arrival)
+      try {
+        const arrInput = row.querySelector('.arrival-time-input');
+        const depInput = row.querySelector('.departure-time-input');
+        const arrVal = arrInput ? arrInput.value : '';
+        const depVal = depInput ? depInput.value : '';
+        if (arrVal && depVal && arrVal !== depVal) {
+          const [aH, aM] = arrVal.split(':').map(Number);
+          const [dH, dM] = depVal.split(':').map(Number);
+          const aMins = aH * 60 + aM;
+          const dMins = dH * 60 + dM;
+          if (dMins < aMins) {
+            showToast(`⚠️ Warning: Departure (${format24hToAmPm(depVal)}) is earlier than Arrival (${format24hToAmPm(arrVal)}) for ${name}! Backwards entry?`, "warning");
+          }
+        }
+      } catch (warnErr) {
+        console.error("Error checking inverted times:", warnErr);
+      }
     }
 
     async function handleTimeInputChange(input, type, name, role, dateStr, targetId) {
@@ -2219,7 +2267,7 @@
                     <div class="hours-display-wrapper" style="margin-left: auto; padding-right: 10px;">
                       ${(() => {
                 const res = calculateRunningWeeklyHours(name, activeRole, day.dateStr, allSignOffsList);
-                return `<span class="tag is-info is-medium" style="font-weight: 700; border-radius: 8px;">📊 ${res.hours} hrs <span style="font-size: 0.75rem; font-weight: 600; margin-left: 4px; opacity: 0.85;">(${res.rangeLabel})</span></span>`;
+                return `<span class="tag is-info is-medium" style="font-weight: 700; border-radius: 8px;">📊 ${res.hours} hrs <span style="font-size: 0.75rem; font-weight: 600; margin-left: 4px; opacity: 0.85;">(${res.rangeLabel})</span></span>${res.hasInverted ? ` <span class="tag is-danger is-light" style="font-weight: 700; border-radius: 6px; font-size: 0.68rem; margin-left: 4px;" title="One or more shifts this week have departure earlier than arrival">⚠️ Flipped Shift</span>` : ''}`;
               })()}
                     </div>` : ''}
                 </div>`}).join('')}
@@ -2344,7 +2392,7 @@
                         <div class="hours-display-wrapper" style="margin-left: auto; padding-right: 10px;">
                           ${(() => {
                       const res = calculateRunningWeeklyHours(e.name, activeRole, day.dateStr, allSignOffsList);
-                      return `<span class="tag is-info is-medium" style="font-weight: 700; border-radius: 8px;">📊 ${res.hours} hrs <span style="font-size: 0.75rem; font-weight: 600; margin-left: 4px; opacity: 0.85;">(${res.rangeLabel})</span></span>`;
+                      return `<span class="tag is-info is-medium" style="font-weight: 700; border-radius: 8px;">📊 ${res.hours} hrs <span style="font-size: 0.75rem; font-weight: 600; margin-left: 4px; opacity: 0.85;">(${res.rangeLabel})</span></span>${res.hasInverted ? ` <span class="tag is-danger is-light" style="font-weight: 700; border-radius: 6px; font-size: 0.68rem; margin-left: 4px;" title="One or more shifts this week have departure earlier than arrival">⚠️ Flipped Shift</span>` : ''}`;
                     })()}
                         </div>` : ''}
                     </div>`;
