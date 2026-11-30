@@ -218,6 +218,7 @@ h3,
   border-radius: 8px;
   font-weight: 700;
   min-width: 75px;
+  line-height: 1.2;
   text-align: center;
   font-size: 0.8rem;
   margin-right: 15px;
@@ -851,9 +852,13 @@ input[type="date"],
 
   .num-badge {
     min-width: 60px;
+    max-width: 145px;
     margin-right: 10px;
     padding: 7px 10px;
     font-size: 0.75rem;
+    line-height: 1.15;
+    white-space: normal;
+    word-break: break-word;
   }
 
   .entry-page .controls-wrapper {
