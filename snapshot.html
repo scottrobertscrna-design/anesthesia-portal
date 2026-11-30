@@ -1882,12 +1882,17 @@
       });
 
       const nowTimeStr = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+      const matchedDayObj = (typeof cachedDaysList !== 'undefined' && Array.isArray(cachedDaysList))
+        ? cachedDaysList.find(d => d && d.dateStr === dateStr)
+        : null;
+      const isoDateStr = (matchedDayObj && matchedDayObj.isoDateStr) || "";
 
       try {
         const res = await callApi("toggleArrival", {
           name: name,
           role: role,
           dateStr: dateStr,
+          isoDateStr: isoDateStr,
           isChecked: true,
           manualTime: null
         });
@@ -1898,6 +1903,7 @@
           name: name,
           role: role,
           dateStr: dateStr,
+          isoDateStr: isoDateStr,
           isChecked: false,
           manualTime: null
         });
@@ -2060,7 +2066,11 @@
 
       pendingRows.add(targetId);
       try {
-        const res = await callApi("toggleArrival", { name, role, dateStr, isChecked: checkbox.checked, manualTime });
+        const matchedDay = (typeof cachedDaysList !== 'undefined' && Array.isArray(cachedDaysList))
+          ? cachedDaysList.find(d => d && d.dateStr === dateStr)
+          : null;
+        const isoDateStr = (matchedDay && matchedDay.isoDateStr) || "";
+        const res = await callApi("toggleArrival", { name, role, dateStr, isChecked: checkbox.checked, manualTime, isoDateStr });
         const existingArrivalDisplay = row.querySelector('.arrival-time-display');
         if (existingArrivalDisplay) existingArrivalDisplay.remove();
 
@@ -2102,7 +2112,11 @@
 
       pendingRows.add(targetId);
       try {
-        const res = await callApi("toggleSignOff", { name, role, dateStr, isChecked: checkbox.checked, manualTime });
+        const matchedDay = (typeof cachedDaysList !== 'undefined' && Array.isArray(cachedDaysList))
+          ? cachedDaysList.find(d => d && d.dateStr === dateStr)
+          : null;
+        const isoDateStr = (matchedDay && matchedDay.isoDateStr) || "";
+        const res = await callApi("toggleSignOff", { name, role, dateStr, isChecked: checkbox.checked, manualTime, isoDateStr });
         const existingDepartureDisplay = row.querySelector('.departure-time-display');
         if (existingDepartureDisplay) existingDepartureDisplay.remove();
 

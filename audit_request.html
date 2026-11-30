@@ -152,6 +152,32 @@
       transform: translateY(-1px);
     }
 
+    .preset-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 14px;
+    }
+
+    .preset-btn {
+      flex: 1 1 auto;
+      background: rgba(15, 23, 42, 0.65);
+      color: #cbd5e1;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 8px;
+      padding: 6px 8px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .preset-btn:hover {
+      border-color: #60a5fa;
+      color: #ffffff;
+      background: rgba(59, 130, 246, 0.18);
+    }
+
     .info-box {
       background: rgba(59, 130, 246, 0.1);
       border: 1px solid rgba(59, 130, 246, 0.25);
@@ -203,6 +229,13 @@
     </div>
 
     <form id="audit-form" onsubmit="handleAuditSubmit(event)">
+      <div class="preset-row" aria-label="Quick date range presets">
+        <button type="button" class="preset-btn" onclick="applyDatePreset('6w')">6 Weeks</button>
+        <button type="button" class="preset-btn" onclick="applyDatePreset('3m')">3 Months</button>
+        <button type="button" class="preset-btn" onclick="applyDatePreset('6m')">6 Months</button>
+        <button type="button" class="preset-btn" onclick="applyDatePreset('all')">All History</button>
+      </div>
+
       <div class="columns is-mobile mb-3">
         <div class="column is-6">
           <label class="custom-label" for="start-date-input">Start Date</label>
@@ -220,6 +253,9 @@
         </button>
         <button type="button" id="btn-download" class="btn-download" onclick="handleAuditDownload()">
           <span>📥 Download Excel Only (No Email)</span>
+        </button>
+        <button type="button" id="btn-download-csv" class="btn-download" onclick="handleRawCsvDownload()">
+          <span>📄 Download Raw Data (CSV)</span>
         </button>
       </div>
     </form>
@@ -254,12 +290,61 @@
       return `${yyyy}-${mm}-${dd}`;
     }
 
+    function applyDatePreset(preset) {
+      const startInput = document.getElementById('start-date-input');
+      const endInput = document.getElementById('end-date-input');
+      const today = new Date();
+      const minGoodIso = "2026-05-18";
+      const endIso = formatIsoDate(today);
+      let start = new Date(today);
+
+      if (preset === '6w') {
+        start.setDate(start.getDate() - 42);
+      } else if (preset === '3m') {
+        start.setMonth(start.getMonth() - 3);
+      } else if (preset === '6m') {
+        start.setMonth(start.getMonth() - 6);
+      } else if (preset === 'all') {
+        startInput.value = minGoodIso;
+        endInput.value = endIso;
+        return;
+      }
+
+      let startIso = formatIsoDate(start);
+      if (startIso < minGoodIso) startIso = minGoodIso;
+      startInput.value = startIso;
+      endInput.value = endIso;
+    }
+
+    function setActionButtonsDisabled(disabled) {
+      document.getElementById('btn-submit').disabled = disabled;
+      document.getElementById('btn-download').disabled = disabled;
+      document.getElementById('btn-download-csv').disabled = disabled;
+    }
+
+    function triggerBase64Download(base64Data, mimeType, fileName) {
+      const byteCharacters = atob(base64Data);
+      const byteNumbers = new Array(byteCharacters.length);
+      for (let i = 0; i < byteCharacters.length; i++) {
+        byteNumbers[i] = byteCharacters.charCodeAt(i);
+      }
+      const byteArray = new Uint8Array(byteNumbers);
+      const blob = new Blob([byteArray], { type: mimeType });
+      const downloadUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = downloadUrl;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(downloadUrl);
+    }
+
     async function handleAuditSubmit(event) {
       event.preventDefault();
 
       const btn = document.getElementById('btn-submit');
       const statusCard = document.getElementById('status-display');
-      const statusText = document.getElementById('status-text');
 
       const startDateStr = document.getElementById('start-date-input').value;
       const endDateStr = document.getElementById('end-date-input').value;
@@ -274,10 +359,7 @@
         return;
       }
 
-      // Set loading state
-      const btnDownload = document.getElementById('btn-download');
-      btn.disabled = true;
-      btnDownload.disabled = true;
+      setActionButtonsDisabled(true);
       btn.innerHTML = `<span class="button is-loading is-ghost" style="height: 24px; width: 24px; border: none; margin: 0; padding: 0;"></span> <span>Generating & Sending...</span>`;
       statusCard.style.display = 'none';
 
@@ -287,22 +369,19 @@
           endDateStr: endDateStr
         });
 
-        btn.disabled = false;
-        btnDownload.disabled = false;
+        setActionButtonsDisabled(false);
         btn.innerHTML = `<span>📊 Email Excel Audit Report</span>`;
 
         const msg = (response && response.message) || `✓ Audit report for ${startDateStr} to ${endDateStr} has been emailed!`;
         showStatus(msg, "success");
       } catch (err) {
-        btn.disabled = false;
-        btnDownload.disabled = false;
+        setActionButtonsDisabled(false);
         btn.innerHTML = `<span>📊 Email Excel Audit Report</span>`;
         showStatus("Error: " + (err.message || "Failed to generate report."), "error");
       }
     }
 
     async function handleAuditDownload() {
-      const btn = document.getElementById('btn-submit');
       const btnDownload = document.getElementById('btn-download');
       const statusCard = document.getElementById('status-display');
 
@@ -319,8 +398,7 @@
         return;
       }
 
-      btn.disabled = true;
-      btnDownload.disabled = true;
+      setActionButtonsDisabled(true);
       btnDownload.innerHTML = `<span class="button is-loading is-ghost" style="height: 20px; width: 20px; border: none; margin: 0; padding: 0;"></span> <span>Building Excel File...</span>`;
       statusCard.style.display = 'none';
 
@@ -331,40 +409,71 @@
           skipEmail: true
         });
 
-        btn.disabled = false;
-        btnDownload.disabled = false;
+        setActionButtonsDisabled(false);
         btnDownload.innerHTML = `<span>📥 Download Excel Only (No Email)</span>`;
 
         if (!response || !response.base64Data) {
           throw new Error((response && response.error) || "No file data returned from server.");
         }
 
-        // Convert Base64 string to binary Blob and trigger browser download
-        const byteCharacters = atob(response.base64Data);
-        const byteNumbers = new Array(byteCharacters.length);
-        for (let i = 0; i < byteCharacters.length; i++) {
-          byteNumbers[i] = byteCharacters.charCodeAt(i);
-        }
-        const byteArray = new Uint8Array(byteNumbers);
-        const blob = new Blob([byteArray], {
-          type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        });
+        const outFileName = response.fileName || `CRNA_Hours_Audit_${startDateStr}_to_${endDateStr}.xlsx`;
+        triggerBase64Download(
+          response.base64Data,
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          outFileName
+        );
 
-        const downloadUrl = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = downloadUrl;
-        link.download = response.fileName || `CRNA_Hours_Audit_${startDateStr}_to_${endDateStr}.xlsx`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        URL.revokeObjectURL(downloadUrl);
-
-        showStatus(`✓ Downloaded ${link.download} (No email sent!)`, "success");
+        showStatus(`✓ Downloaded ${outFileName} (No email sent!)`, "success");
       } catch (err) {
-        btn.disabled = false;
-        btnDownload.disabled = false;
+        setActionButtonsDisabled(false);
         btnDownload.innerHTML = `<span>📥 Download Excel Only (No Email)</span>`;
         showStatus("Error: " + (err.message || "Failed to download report."), "error");
+      }
+    }
+
+    async function handleRawCsvDownload() {
+      const btnCsv = document.getElementById('btn-download-csv');
+      const statusCard = document.getElementById('status-display');
+
+      const startDateStr = document.getElementById('start-date-input').value;
+      const endDateStr = document.getElementById('end-date-input').value;
+
+      if (!startDateStr || !endDateStr) {
+        showStatus("Please specify both a Start Date and an End Date.", "error");
+        return;
+      }
+
+      if (new Date(startDateStr) > new Date(endDateStr)) {
+        showStatus("Start Date cannot be after End Date.", "error");
+        return;
+      }
+
+      setActionButtonsDisabled(true);
+      btnCsv.innerHTML = `<span class="button is-loading is-ghost" style="height: 20px; width: 20px; border: none; margin: 0; padding: 0;"></span> <span>Exporting Raw CSV...</span>`;
+      statusCard.style.display = 'none';
+
+      try {
+        const response = await callApi("exportRawTimekeeperData", {
+          startDateStr: startDateStr,
+          endDateStr: endDateStr,
+          format: "csv"
+        });
+
+        setActionButtonsDisabled(false);
+        btnCsv.innerHTML = `<span>📄 Download Raw Data (CSV)</span>`;
+
+        if (!response || !response.base64Data) {
+          throw new Error((response && response.error) || "No CSV data returned from server.");
+        }
+
+        const outFileName = response.fileName || `LAPA_Timekeeper_Raw_${startDateStr}_to_${endDateStr}.csv`;
+        triggerBase64Download(response.base64Data, "text/csv;charset=utf-8", outFileName);
+
+        showStatus(`✓ Exported ${response.rowCount || 0} shift rows to ${outFileName}`, "success");
+      } catch (err) {
+        setActionButtonsDisabled(false);
+        btnCsv.innerHTML = `<span>📄 Download Raw Data (CSV)</span>`;
+        showStatus("Error: " + (err.message || "Failed to export raw CSV."), "error");
       }
     }
 

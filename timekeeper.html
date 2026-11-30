@@ -222,6 +222,70 @@
     let allSignOffsList = [];
     // Transfer edit mode: when false, transfer buttons are hidden
     let transferEditMode = false;
+    // Locum roster (lowercase base names) populated from backend
+    let locumNamesSet = new Set(["md locum"]);
+
+    function updateLocumNamesSet(locumNames) {
+      if (Array.isArray(locumNames) && locumNames.length > 0) {
+        locumNamesSet = new Set(locumNames.map(n => String(n || "").trim().toLowerCase()).filter(Boolean));
+        locumNamesSet.add("md locum");
+      }
+    }
+
+    function isLocumProvider(name, role) {
+      const roleLower = String(role || "").trim().toLowerCase();
+      if (roleLower === "md locum") return true;
+      const baseLower = String(name || "").split("(")[0].trim().toLowerCase();
+      return locumNamesSet.has(baseLower);
+    }
+
+    function extractScheduledEndMins(name, role) {
+      const candidates = [String(role || "").trim(), String(name || "").trim()];
+      for (const c of candidates) {
+        if (!c) continue;
+        const m = c.match(/(?:^|[^0-9])([012]\d{3})(?!\d)/);
+        if (m) {
+          const label = m[1];
+          const h = parseInt(label.substring(0, 2), 10);
+          const min = parseInt(label.substring(2, 4), 10);
+          if (!isNaN(h) && !isNaN(min) && h >= 0 && h <= 23 && min >= 0 && min <= 59) {
+            return { mins: h * 60 + min, label };
+          }
+        }
+      }
+      return null;
+    }
+
+    function getLocumEarlyOutBadgeHtml(name, role, departTimeStr) {
+      if (!departTimeStr || !isLocumProvider(name, role)) return "";
+      const sched = extractScheduledEndMins(name, role);
+      if (!sched) return "";
+      const depMins = parseTimeAmPm(departTimeStr);
+      if (depMins === null) return "";
+      const minsEarly = sched.mins - depMins;
+      if (minsEarly < 30) return "";
+      return `<span class="tag is-warning is-light locum-early-badge" style="font-weight: 700; font-size: 0.68rem; border-radius: 6px; margin-left: 6px; background: rgba(245, 158, 11, 0.18); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.4);" title="Locum departed ${minsEarly} min earlier than scheduled ${sched.label} — verify CRNA schedule">⚠️ Early (-${minsEarly}m vs ${sched.label})</span>`;
+    }
+
+    function syncRowLocumEarlyBadge(row, name, role, departTimeStr) {
+      if (!row) return;
+      const content = row.querySelector('.entry-content');
+      if (!content) return;
+      content.querySelectorAll('.locum-early-badge').forEach(el => el.remove());
+      const badgeHtml = getLocumEarlyOutBadgeHtml(name, role, departTimeStr);
+      if (badgeHtml) {
+        content.insertAdjacentHTML('beforeend', badgeHtml);
+      }
+    }
+
+    function getIsoDateForDisplayDate(dateStr) {
+      if (!dateStr) return "";
+      if (Array.isArray(cachedDaysList)) {
+        const matched = cachedDaysList.find(d => d && d.dateStr === dateStr && d.isoDateStr);
+        if (matched) return matched.isoDateStr;
+      }
+      return "";
+    }
 
     function setTransferEditMode(on) {
       transferEditMode = !!on;
@@ -308,11 +372,14 @@
       const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
       const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
       const dateStrings = [];
+      const isoDateStrings = [];
 
       const tempDate = new Date(monday);
       while (tempDate <= targetDateObj) {
         const formatted = `${weekdays[tempDate.getDay()]}, ${months[tempDate.getMonth()]} ${tempDate.getDate()}`;
+        const iso = `${tempDate.getFullYear()}-${String(tempDate.getMonth() + 1).padStart(2, '0')}-${String(tempDate.getDate()).padStart(2, '0')}`;
         dateStrings.push(formatted);
+        isoDateStrings.push(iso);
         tempDate.setDate(tempDate.getDate() + 1);
       }
 
@@ -324,8 +391,8 @@
       let hasInverted = false;
       const targetBaseName = getBaseName(employeeName);
       (allSignOffs || []).forEach(s => {
-        if (getBaseName(s.name) === targetBaseName &&
-          dateStrings.includes(s.dateStr)) {
+        const dateMatches = s.isoDate ? isoDateStrings.includes(s.isoDate) : dateStrings.includes(s.dateStr);
+        if (getBaseName(s.name) === targetBaseName && dateMatches) {
           if (s.arrivalTime && s.time && s.arrivalTime !== s.time) {
             const aM = parseTimeAmPm(s.arrivalTime);
             const dM = parseTimeAmPm(s.time);
@@ -345,6 +412,7 @@
     }
 
     function updateLocalCacheSignOff(dateStr, name, role, arrivalTime, departureTime) {
+      const isoDateStr = getIsoDateForDisplayDate(dateStr);
       if (cachedDaysList) {
         const day = cachedDaysList.find(d => d && d.dateStr === dateStr);
         if (day) {
@@ -354,6 +422,7 @@
           if (!signOff) {
             signOff = {
               dateStr: dateStr,
+              isoDate: isoDateStr,
               name: name,
               role: role,
               arrivalTime: "",
@@ -362,6 +431,7 @@
             day.signOffs.push(signOff);
           }
 
+          if (isoDateStr && !signOff.isoDate) signOff.isoDate = isoDateStr;
           if (arrivalTime !== undefined) signOff.arrivalTime = arrivalTime;
           if (departureTime !== undefined) signOff.time = departureTime;
 
@@ -374,10 +444,11 @@
       }
 
       // Also update allSignOffsList
-      let globalSignOff = allSignOffsList.find(s => String(s.name) === String(name) && String(s.role) === String(role) && String(s.dateStr) === String(dateStr));
+      let globalSignOff = allSignOffsList.find(s => String(s.name) === String(name) && String(s.role) === String(role) && String(s.dateStr) === String(dateStr) && (!isoDateStr || !s.isoDate || s.isoDate === isoDateStr));
       if (!globalSignOff) {
         globalSignOff = {
           dateStr: dateStr,
+          isoDate: isoDateStr,
           name: name,
           role: role,
           arrivalTime: "",
@@ -385,6 +456,7 @@
         };
         allSignOffsList.push(globalSignOff);
       }
+      if (isoDateStr && !globalSignOff.isoDate) globalSignOff.isoDate = isoDateStr;
       if (arrivalTime !== undefined) globalSignOff.arrivalTime = arrivalTime;
       if (departureTime !== undefined) globalSignOff.time = departureTime;
 
@@ -896,7 +968,7 @@
         const departureTimeInput = departureTimeWrapper ? departureTimeWrapper.querySelector('input[type="time"]') : null;
 
         // Clear existing display spans across the whole row
-        entryRow.querySelectorAll('.arrival-time-display, .departure-time-display').forEach(el => el.remove());
+        entryRow.querySelectorAll('.arrival-time-display, .departure-time-display, .locum-early-badge').forEach(el => el.remove());
 
         // If in hours view mode, we ONLY want to sync the running hours badge and nothing else!
         if (viewMode === 'hours') {
@@ -1003,6 +1075,7 @@
               if (!span.childNodes[1]) span.appendChild(textNode);
               span.style.display = '';
               content.classList.add('strikethrough');
+              syncRowLocumEarlyBadge(entryRow, name, role, data.time);
             } else {
               departureTimeWrapper.classList.remove('has-value');
               const triggerBtn = departureTimeWrapper.querySelector('.time-trigger-btn');
@@ -1010,6 +1083,7 @@
               const span = departureTimeWrapper.querySelector('.departure-time-display');
               if (span) span.remove();
               content.classList.remove('strikethrough');
+              syncRowLocumEarlyBadge(entryRow, name, role, "");
             }
           }
         } else {
@@ -1154,6 +1228,7 @@
         const initData = await callApi("getPortalInitData", { customDateStr: activeDate, forceRefresh: forceRefresh });
         const dates = initData.dates;
         const daysData = initData.daysData;
+        updateLocumNamesSet(initData.locumNames || (daysData && daysData[0] && daysData[0].locumNames));
 
         // Extract and combine sign-offs for hours calculation
         allSignOffsList = initData.signOffs || [];
@@ -1449,7 +1524,8 @@
 
       pendingRows.add(targetId);
       try {
-        const res = await callApi("toggleArrival", { name, role, dateStr, isChecked, manualTime });
+        const isoDateStr = getIsoDateForDisplayDate(dateStr);
+        const res = await callApi("toggleArrival", { name, role, dateStr, isChecked, manualTime, isoDateStr });
 
         let span = arrivalTimeWrapper ? arrivalTimeWrapper.querySelector('.arrival-time-display') : null;
         if (span) span.remove();
@@ -1571,7 +1647,8 @@
 
       pendingRows.add(targetId);
       try {
-        const res = await callApi("toggleSignOff", { name, role, dateStr, isChecked, manualTime });
+        const isoDateStr = getIsoDateForDisplayDate(dateStr);
+        const res = await callApi("toggleSignOff", { name, role, dateStr, isChecked, manualTime, isoDateStr });
 
         let span = departureTimeWrapper ? departureTimeWrapper.querySelector('.departure-time-display') : null;
         if (span) span.remove();
@@ -1611,6 +1688,7 @@
           } else {
             updateLocalCacheSignOff(dateStr, name, role, undefined, res.timestamp);
           }
+          syncRowLocumEarlyBadge(row, name, role, res.timestamp);
         } else if (!res.status) {
           if (departureTimeWrapper) {
             departureTimeWrapper.classList.remove('has-value');
@@ -1622,6 +1700,7 @@
             updateTimeDisplay(departureTimeInput);
           }
           updateLocalCacheSignOff(dateStr, name, role, undefined, "");
+          syncRowLocumEarlyBadge(row, name, role, "");
         }
       } catch (err) {
         alert("Departure action failed: " + err.message);
@@ -2025,6 +2104,8 @@
 
     function render(data) {
       if (Array.isArray(data)) {
+        const firstDayWithLocums = data.find(d => d && Array.isArray(d.locumNames));
+        if (firstDayWithLocums) updateLocumNamesSet(firstDayWithLocums.locumNames);
         data.forEach((day, idx) => {
           if (day) {
             const cardEl = document.getElementById(`day-card-${idx}`);
@@ -2220,6 +2301,7 @@
                     ` : ''}
                     ${(!isToday && isEntry && off && off.arrivalTime) ? `<span class="arrival-time-display"><span class="time-prefix">IN @ </span>${off.arrivalTime}</span>` : ''}
                     ${(!isToday && off && off.time) ? `<span class="departure-time-display"><span class="time-prefix">OUT @ </span>${off.time}</span>` : ''}
+                    ${(off && off.time) ? getLocumEarlyOutBadgeHtml(name, activeRole, off.time) : ''}
                   </div>
                   ${isToday && viewMode === 'time' ? `
                     <div class="controls-wrapper">
@@ -2345,6 +2427,7 @@
                         ` : ''}
                         ${(!isToday && isEntry && off && off.arrivalTime) ? `<span class="arrival-time-display"><span class="time-prefix">IN @ </span>${off.arrivalTime}</span>` : ''}
                         ${(!isToday && off && off.time) ? `<span class="departure-time-display"><span class="time-prefix">OUT @ </span>${off.time}</span>` : ''}
+                        ${(off && off.time) ? getLocumEarlyOutBadgeHtml(e.name, activeRole, off.time) : ''}
                       </div>
                       ${isToday && viewMode === 'time' ? `
                         <div class="controls-wrapper">
