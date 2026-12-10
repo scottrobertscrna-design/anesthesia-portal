@@ -931,6 +931,23 @@ input[type="date"],
   }
 }
 
+/* Narrow portrait phones: show icon-only transfer button in MD portal to preserve CRNA name width */
+@media screen and (max-width: 480px) {
+  .entry-page .transfer-btn-active .transfer-btn-dest,
+  .entry-page .transfer-btn-pending .transfer-btn-dest {
+    display: none;
+  }
+
+  .entry-page .transfer-btn-active,
+  .entry-page .transfer-btn-pending {
+    padding-left: 4px !important;
+    padding-right: 4px !important;
+    margin-left: 4px !important;
+    gap: 0 !important;
+    flex-shrink: 0;
+  }
+}
+
 
 /* Landscape Mobile Customizations — restore font size and prefix when wide */
 @media screen and (max-width: 950px) and (orientation: landscape) {

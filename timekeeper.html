@@ -1365,6 +1365,7 @@
               day.numbered.push({ name: name, num: "LSC", sortVal: 0 });
               day.numbered.sort((a, b) => b.sortVal - a.sortVal);
             }
+            overrides[name] = 'LSC';
           }
           // Update activePhones group to 'hosp' so group SMS excludes/includes properly
           if (Array.isArray(day.activePhones)) {
@@ -1438,7 +1439,7 @@
               const resolvedRole = (emp && emp.num) ? emp.num : (originalRole || 'CRNA');
               day.coverageOverrides[name] = resolvedRole;
             } else {
-              day.coverageOverrides[name] = 'LSC';
+              day.coverageOverrides[name] = 'CRNA';
             }
             applyOverridesToDayArrays(day);
           }
@@ -2288,14 +2289,16 @@
                       ${day.coverageOverrides && day.coverageOverrides[name] ? `
                         <button class="button is-small is-rounded px-2 py-0 ml-2 transfer-btn-active" 
                                 style="height: 20px; font-size: 0.7rem; font-weight: 700; border-radius: 6px; background-color: rgba(244, 63, 94, 0.18); border: 1px solid rgba(244, 63, 94, 0.4); color: #f43f5e; display:inline-flex; align-items:center; gap:2px;"
+                                title="Return to LMH"
                                 onclick="toggleEmployeeLocation(this, '${name}', '${day.dateStr}', 'CLEAR')">
-                          ↔️ LMH
+                          ↔️ <span class="transfer-btn-dest">LMH</span>
                         </button>
                       ` : `
                         <button class="button is-small is-rounded px-2 py-0 ml-2 transfer-btn-pending" 
                                 style="height: 20px; font-size: 0.7rem; font-weight: 700; border-radius: 6px; background-color: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.15); color: var(--text-muted); display:${transferEditMode ? 'inline-flex' : 'none'}; align-items:center; gap:2px;"
+                                title="Transfer to LMH"
                                 onclick="toggleEmployeeLocation(this, '${name}', '${day.dateStr}', 'CRNA')">
-                          ↔️ LMH
+                          ↔️ <span class="transfer-btn-dest">LMH</span>
                         </button>
                       `}
                     ` : ''}
@@ -2414,14 +2417,16 @@
                           ${day.coverageOverrides && day.coverageOverrides[e.name] ? `
                             <button class="button is-small is-rounded px-2 py-0 ml-2 transfer-btn-active" 
                                     style="height: 20px; font-size: 0.7rem; font-weight: 700; border-radius: 6px; background-color: rgba(244, 63, 94, 0.18); border: 1px solid rgba(244, 63, 94, 0.4); color: #f43f5e; display:inline-flex; align-items:center; gap:2px;"
+                                    title="Return to LSC"
                                     onclick="toggleEmployeeLocation(this, '${e.name}', '${day.dateStr}', 'CLEAR')">
-                               ↔️ LSC
+                              ↔️ <span class="transfer-btn-dest">LSC</span>
                             </button>
                           ` : `
                             <button class="button is-small is-rounded px-2 py-0 ml-2 transfer-btn-pending" 
                                     style="height: 20px; font-size: 0.7rem; font-weight: 700; border-radius: 6px; background-color: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.15); color: var(--text-muted); display:${transferEditMode ? 'inline-flex' : 'none'}; align-items:center; gap:2px;"
+                                    title="Transfer to LSC"
                                     onclick="toggleEmployeeLocation(this, '${e.name}', '${day.dateStr}', 'LSC')">
-                               ↔️ LSC
+                              ↔️ <span class="transfer-btn-dest">LSC</span>
                             </button>
                           `}
                         ` : ''}
