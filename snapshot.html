@@ -720,6 +720,9 @@
     const pendingStandbyToggles = new Map();
     let cachedData = null;
     let cachedDaysList = [];
+    let allSignOffsList = [];
+    let knownLocumNames = new Set();
+    let latestWeeklyHoursSummary = null;
 
     // Global touch tracking & iOS Pull-to-Refresh
     let isScrolling = false;
@@ -927,6 +930,12 @@
         const activeDate = picker ? picker.value : '';
         const update = await callApi("getSnapshotPollUpdate", { dateStr: activeDate });
 
+        if (Array.isArray(update.signOffs) && update.signOffs.length > 0) {
+          const updatedDates = new Set(update.signOffs.map(s => s.dateStr));
+          const retained = (allSignOffsList || []).filter(s => !updatedDates.has(s.dateStr));
+          allSignOffsList = [...retained, ...update.signOffs];
+        }
+
         let needsReRender = false;
         if (cachedDaysList) {
           cachedDaysList.forEach((day, dayIdx) => {
@@ -1052,6 +1061,7 @@
           syncGiWorkups(update.giWorkupStatesByDate);
         }
         updateObTimers();
+        updateWeeklyHoursPill();
 
         // Update timestamp display with current time
         const now = new Date();
@@ -1068,6 +1078,137 @@
         scheduleNextPoll(12000);
       }
     }
+
+    function updateWeeklyHoursPill() {
+      const pill = document.getElementById('weekly-hours-pill');
+      if (!pill) return;
+
+      const storedName = localStorage.getItem('tc_name');
+      const storedPin = localStorage.getItem('tc_pin');
+      const isGuest = sessionStorage.getItem('guest_mode') === 'true';
+
+      if (!storedName || !storedPin || isGuest) {
+        pill.style.display = 'none';
+        closeWeeklyHoursPopover();
+        latestWeeklyHoursSummary = null;
+        return;
+      }
+
+      if (typeof computeWeeklyHoursSummary !== 'function') return;
+
+      const baseName = String(storedName).split('(')[0].trim().toLowerCase();
+      const isLocum = (localStorage.getItem('tc_is_locum') === 'true') || knownLocumNames.has(baseName);
+      const picker = document.getElementById('entry-date-picker');
+      const activeDateVal = picker ? picker.value : '';
+
+      const summary = computeWeeklyHoursSummary(allSignOffsList, storedName, isLocum, activeDateVal);
+      latestWeeklyHoursSummary = summary;
+
+      const mainHrs = summary.isLocum ? summary.totalHours : summary.baseHours;
+      let html = `<span class="wh-main">⏱ ${mainHrs.toFixed(1)}h</span>`;
+      if (summary.otHours > 0) {
+        html += `<span class="wh-chip wh-chip-ot">+${summary.otHours.toFixed(1)}h OT</span>`;
+      }
+      if (summary.prnHours > 0) {
+        html += `<span class="wh-chip wh-chip-prn">+${summary.prnHours.toFixed(1)}h PRN</span>`;
+      }
+
+      pill.innerHTML = html;
+      pill.classList.toggle('has-ot', summary.otHours > 0);
+      pill.style.display = 'inline-flex';
+      pill.title = `Week ${summary.rangeLabel} • Tap for breakdown`;
+
+      const existingPop = document.getElementById('weekly-hours-popover');
+      if (existingPop && existingPop.classList.contains('is-open')) {
+        renderWeeklyHoursPopoverContent(existingPop);
+      }
+    }
+
+    function renderWeeklyHoursPopoverContent(pop) {
+      const s = latestWeeklyHoursSummary;
+      if (!s) return;
+      const escHtml = (v) => String(v == null ? '' : v)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+      let rowsHtml = '';
+      if (!s.days || s.days.length === 0) {
+        rowsHtml = `<div class="wh-pop-empty">No shifts logged yet this week.</div>`;
+      } else {
+        rowsHtml = s.days.map(d => {
+          const roleTag = d.role ? `<span class="wh-pop-role">${escHtml(d.role)}</span>` : '';
+          const valHtml = d.status === 'active'
+            ? `<span class="wh-pop-active">Active (${escHtml(d.arrivalTime)})</span>`
+            : `<span class="wh-pop-hrs">${d.hours.toFixed(1)}h${d.assumedArrival ? '*' : ''}</span>`;
+          return `
+            <div class="wh-pop-row">
+              <div class="wh-pop-left">
+                <span class="wh-pop-day">${escHtml(d.dayShort)} ${escHtml(d.dateLabel)}</span>
+                ${roleTag}
+              </div>
+              ${valHtml}
+            </div>`;
+        }).join('');
+      }
+
+      const totalsParts = [];
+      if (s.otHours > 0) totalsParts.push(`<span class="wh-chip wh-chip-ot">+${s.otHours.toFixed(1)}h OT</span>`);
+      if (s.prnHours > 0) totalsParts.push(`<span class="wh-chip wh-chip-prn">+${s.prnHours.toFixed(1)}h PRN</span>`);
+
+      pop.innerHTML = `
+        <div class="wh-pop-header">
+          <span>My Week (${escHtml(s.rangeLabel)})</span>
+          <span class="wh-pop-total">${s.totalHours.toFixed(1)}h</span>
+        </div>
+        <div class="wh-pop-body">${rowsHtml}</div>
+        <div class="wh-pop-footer">
+          <div class="wh-pop-chips">${totalsParts.join('')}</div>
+          <button type="button" class="button is-small is-link" style="height:26px; font-size:0.75rem; font-weight:700; border-radius:6px;" onclick="closeWeeklyHoursPopover(); openTimecard();">
+            🕰️ Timecard
+          </button>
+        </div>
+      `;
+    }
+
+    function toggleWeeklyHoursPopover(evt) {
+      if (evt) evt.stopPropagation();
+      const container = document.getElementById('user-session-badge-container');
+      if (!container || !latestWeeklyHoursSummary) return;
+
+      let pop = document.getElementById('weekly-hours-popover');
+      if (!pop) {
+        pop = document.createElement('div');
+        pop.id = 'weekly-hours-popover';
+        pop.className = 'weekly-hours-popover';
+        pop.onclick = (e) => e.stopPropagation();
+        container.appendChild(pop);
+      }
+
+      const willOpen = !pop.classList.contains('is-open');
+      if (willOpen) {
+        renderWeeklyHoursPopoverContent(pop);
+        pop.classList.add('is-open');
+      } else {
+        pop.classList.remove('is-open');
+      }
+    }
+
+    function closeWeeklyHoursPopover() {
+      const pop = document.getElementById('weekly-hours-popover');
+      if (pop) pop.classList.remove('is-open');
+    }
+
+    document.addEventListener('click', (e) => {
+      const pop = document.getElementById('weekly-hours-popover');
+      if (pop && pop.classList.contains('is-open')) {
+        const pill = document.getElementById('weekly-hours-pill');
+        if (!pop.contains(e.target) && (!pill || !pill.contains(e.target))) {
+          closeWeeklyHoursPopover();
+        }
+      }
+    });
+
+    window.updateWeeklyHoursPill = updateWeeklyHoursPill;
+    window.toggleWeeklyHoursPopover = toggleWeeklyHoursPopover;
 
     function syncCheckboxes(liveSignOffs, breakLunchStatesByDate) {
       const signedOffKeys = new Map(liveSignOffs.map(s => [`${s.name}|${s.role}|${s.dateStr}`, s]));
@@ -1185,6 +1326,8 @@
         const dates = initData.dates;
         const daysData = initData.daysData;
         const allSignOffs = initData.signOffs || [];
+        allSignOffsList = allSignOffs.slice();
+        knownLocumNames = new Set((initData.locumNames || []).map(n => String(n || '').split('(')[0].trim().toLowerCase()));
 
         // Render the actual data
         cachedDaysList = new Array(dates.length).fill(null);
@@ -1219,6 +1362,7 @@
         cachedData = cachedDaysList.filter(d => d !== null);
         syncCheckboxes(allSignOffs);
         updateObTimers();
+        updateWeeklyHoursPill();
 
         // Background sync to ensure secondary state stays updated
         pollSignOffs();

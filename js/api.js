@@ -28,6 +28,9 @@ async function callApi(action, params = {}, retries = 2) {
       }
 
       const result = await response.json();
+      if (result && result.backendVersion && typeof updateBackendVersionDisplays === "function") {
+        updateBackendVersionDisplays(result.backendVersion);
+      }
       if (!result.success) {
         throw new Error(result.error || "An unknown API error occurred.");
       }
@@ -308,7 +311,161 @@ function getLocalActiveDates(customDateStr) {
 }
 
 // --- Shared Version Detection & Portal Link Sharing ---
-let detectedAppVersion = "v245";
+let detectedAppVersion = "...";
+let detectedBackendVersion = "";
+try {
+  detectedBackendVersion = localStorage.getItem("detected_backend_version") || "";
+} catch (e) {}
+
+function updateBackendVersionDisplays(ver) {
+  if (ver) {
+    detectedBackendVersion = String(ver).trim();
+    try {
+      localStorage.setItem("detected_backend_version", detectedBackendVersion);
+    } catch (e) {}
+  }
+  const label = detectedBackendVersion
+    ? `Google Apps Script (${detectedBackendVersion})`
+    : "Google Apps Script (Live)";
+  document.querySelectorAll('.backend-version-display').forEach(el => {
+    el.textContent = label;
+  });
+}
+
+// --- Shared Weekly Hours Summary Helpers ---
+function parseTimeAmPmShared(timeStr) {
+  if (!timeStr) return null;
+  const s = String(timeStr).trim();
+  let match = s.match(/^(\d{1,2}):(\d{2})\s*([AP]M|[AP])?$/i);
+  if (match) {
+    let h = parseInt(match[1], 10);
+    const m = parseInt(match[2], 10);
+    const ampm = (match[3] || "").toUpperCase();
+    if (ampm.startsWith("P") && h < 12) h += 12;
+    if (ampm.startsWith("A") && h === 12) h = 0;
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) return h * 60 + m;
+    return null;
+  }
+  return null;
+}
+
+function isPrnRoleShared(role) {
+  if (!role) return false;
+  return /(?:^|[^A-Z])PRN(?:[^A-Z]|$)/.test(String(role).trim().toUpperCase());
+}
+
+function computeWeeklyHoursSummary(allSignOffs, empName, isLocum, activeDateVal) {
+  let anchorDate = new Date();
+  if (activeDateVal && /^\d{4}-\d{2}-\d{2}$/.test(String(activeDateVal).trim())) {
+    const p = String(activeDateVal).trim().split("-");
+    anchorDate = new Date(parseInt(p[0], 10), parseInt(p[1], 10) - 1, parseInt(p[2], 10));
+  }
+  anchorDate.setHours(0, 0, 0, 0);
+
+  const dayOfWeek = anchorDate.getDay();
+  const distToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+  const monday = new Date(anchorDate);
+  monday.setDate(anchorDate.getDate() + distToMonday);
+
+  const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const isoSet = new Set();
+  const dateStrSet = new Set();
+  const dayMetaByKey = {};
+
+  const tempDate = new Date(monday);
+  let sunLabel = "";
+  for (let i = 0; i < 7; i++) {
+    const wd = weekdays[tempDate.getDay()];
+    const mon = months[tempDate.getMonth()];
+    const dNum = tempDate.getDate();
+    const formatted = `${wd}, ${mon} ${dNum}`;
+    const iso = `${tempDate.getFullYear()}-${String(tempDate.getMonth() + 1).padStart(2, "0")}-${String(dNum).padStart(2, "0")}`;
+    isoSet.add(iso);
+    dateStrSet.add(formatted);
+    const meta = { order: i, iso, dayShort: wd.substring(0, 3), dateLabel: `${mon} ${dNum}` };
+    dayMetaByKey[iso] = meta;
+    dayMetaByKey[formatted] = meta;
+    if (i === 6) sunLabel = `${mon} ${dNum}`;
+    tempDate.setDate(tempDate.getDate() + 1);
+  }
+  const monLabel = `${months[monday.getMonth()]} ${monday.getDate()}`;
+  const rangeLabel = `${monLabel} – ${sunLabel}`;
+
+  const normalizeName = (n) => String(n || "").split("(")[0].replace(/^(Dr\.|Doctor)\s+/i, "").trim().toLowerCase();
+  const targetBase = normalizeName(empName);
+
+  let baseHours = 0;
+  let prnHours = 0;
+  const days = [];
+
+  (allSignOffs || []).forEach(s => {
+    if (!s || normalizeName(s.name) !== targetBase) return;
+    const matchesWeek = s.isoDate ? isoSet.has(s.isoDate) : dateStrSet.has(s.dateStr);
+    if (!matchesWeek) return;
+
+    const meta = dayMetaByKey[s.isoDate] || dayMetaByKey[s.dateStr] || { order: 99, dayShort: "", dateLabel: s.dateStr || "" };
+    const isPrn = !isLocum && isPrnRoleShared(s.role);
+    let arrMin = parseTimeAmPmShared(s.arrivalTime);
+    const depMin = parseTimeAmPmShared(s.time);
+    let assumedArrival = false;
+
+    if (arrMin !== null && depMin === null) {
+      days.push({
+        order: meta.order,
+        dayShort: meta.dayShort,
+        dateLabel: meta.dateLabel,
+        role: s.role || "",
+        isPrn,
+        status: "active",
+        hours: 0,
+        arrivalTime: s.arrivalTime || "",
+        departTime: "",
+        assumedArrival: false
+      });
+      return;
+    }
+
+    if (arrMin === null && depMin !== null && depMin >= 720) {
+      arrMin = 420; // Assumed 7:00 AM
+      assumedArrival = true;
+    }
+
+    if (arrMin !== null && depMin !== null) {
+      const hrs = (depMin - arrMin) / 60;
+      if (hrs > 0 && hrs <= 14) {
+        if (isPrn) prnHours += hrs;
+        else baseHours += hrs;
+        days.push({
+          order: meta.order,
+          dayShort: meta.dayShort,
+          dateLabel: meta.dateLabel,
+          role: s.role || "",
+          isPrn,
+          status: "completed",
+          hours: Number(hrs.toFixed(1)),
+          arrivalTime: assumedArrival ? "7:00 AM*" : (s.arrivalTime || ""),
+          departTime: s.time || "",
+          assumedArrival
+        });
+      }
+    }
+  });
+
+  days.sort((a, b) => a.order - b.order);
+  const otHours = (!isLocum && baseHours > 40) ? (baseHours - 40) : 0;
+  const totalHours = baseHours + prnHours;
+
+  return {
+    baseHours: Number(baseHours.toFixed(1)),
+    otHours: Number(otHours.toFixed(1)),
+    prnHours: Number(prnHours.toFixed(1)),
+    totalHours: Number(totalHours.toFixed(1)),
+    isLocum: !!isLocum,
+    rangeLabel,
+    days
+  };
+}
 
 /**
  * Shares or copies portal URL to clipboard
@@ -384,6 +541,8 @@ async function autoDetectAppVersion() {
       });
     }
   });
+
+  updateBackendVersionDisplays();
 }
 
 // Auto-run version detection on DOM load
@@ -984,6 +1143,9 @@ async function checkAppGateAuth() {
   } else if (isGuest) {
     gateEl.style.display = "none";
     renderUserSessionBadge("Guest", true);
+  if (typeof window.updateWeeklyHoursPill === "function") {
+    window.updateWeeklyHoursPill();
+  }
     return true;
   } else {
     showAppGateLogin();
@@ -1007,6 +1169,9 @@ function renderUserSessionBadge(displayName, isGuest) {
     badgeContainer.style.display = "flex";
     badgeContainer.style.gap = "6px";
     badgeContainer.style.alignItems = "center";
+    badgeContainer.style.flexWrap = "wrap";
+    badgeContainer.style.justifyContent = "center";
+    badgeContainer.style.position = "relative";
     badgeContainer.innerHTML = `
       <div class="tags has-addons mb-0" style="cursor: pointer;" onclick="showAppGateLogin()" title="Click to sign in with your PIN">
         <span class="tag is-warning is-light" style="font-weight: 700; font-size: 0.78rem;">👤 Guest View</span>
@@ -1017,19 +1182,30 @@ function renderUserSessionBadge(displayName, isGuest) {
       </button>`;
   } else if (displayName) {
     const firstName = displayName.split(" ")[0].split("(")[0].trim();
+    const pillHtml = isMdPortal()
+      ? ""
+      : `<button type="button" id="weekly-hours-pill" class="weekly-hours-pill" style="display:none;" onclick="if(typeof toggleWeeklyHoursPopover==='function') toggleWeeklyHoursPopover(event)" title="Tap for weekly hours breakdown"></button>`;
     badgeContainer.style.display = "flex";
     badgeContainer.style.gap = "6px";
     badgeContainer.style.alignItems = "center";
+    badgeContainer.style.flexWrap = "wrap";
+    badgeContainer.style.justifyContent = "center";
+    badgeContainer.style.position = "relative";
     badgeContainer.innerHTML = `
       <div class="tags has-addons mb-0" style="cursor: pointer;" onclick="promptUserSessionMenu('${displayName.replace(/'/g, "\\'")}')" title="Logged in as ${displayName}. Click to switch.">
         <span class="tag is-dark" style="font-weight: 700; font-size: 0.78rem; background: rgba(255,255,255,0.12); color: #fff;">👤 ${firstName}</span>
         <span class="tag is-dark" style="font-weight: 500; font-size: 0.78rem; background: rgba(255,255,255,0.06); color: var(--text-muted, #94a3b8);">Switch</span>
       </div>
+      ${pillHtml}
       <button class="button is-small is-dark" style="height: 24px; padding: 0 8px; border-radius: 6px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.12); color: #94a3b8; font-size: 0.8rem;" onclick="openPortalSettingsModal()" title="Settings & Notification Preferences">
         ⚙️
       </button>`;
   } else {
     badgeContainer.style.display = "none";
+  }
+
+  if (typeof window.updateWeeklyHoursPill === "function") {
+    window.updateWeeklyHoursPill();
   }
 }
 
@@ -1141,7 +1317,7 @@ function createPortalSettingsModalDom() {
             </div>
             <div style="display: flex; justify-content: space-between; align-items: center;">
               <span>Backend Engine:</span>
-              <span style="color: var(--text-main, #fff); font-weight: 600;">Google Apps Script (@360)</span>
+              <span class="backend-version-display" style="color: var(--text-main, #fff); font-weight: 600;">Google Apps Script</span>
             </div>
           </div>
         </div>
@@ -1153,6 +1329,7 @@ function createPortalSettingsModalDom() {
     </div>`;
   document.body.appendChild(div);
   autoDetectAppVersion();
+  updateBackendVersionDisplays();
 }
 
 function populatePortalSettingsValues() {
@@ -1375,6 +1552,9 @@ async function submitGateLogin() {
 
       renderUserSessionBadge(name, false);
       if (btn) btn.classList.remove("is-loading");
+      if (typeof window.updateWeeklyHoursPill === "function") {
+        window.updateWeeklyHoursPill();
+      }
 
       // Register / update push notifications in background with identity
       if (('Notification' in window) && Notification.permission === 'granted' && localStorage.getItem("schedule_notifs_enabled") === "true") {
@@ -1401,6 +1581,9 @@ function enterGuestMode() {
   const gateEl = document.getElementById("app-login-gate");
   if (gateEl) gateEl.style.display = "none";
   renderUserSessionBadge("Guest", true);
+  if (typeof window.updateWeeklyHoursPill === "function") {
+    window.updateWeeklyHoursPill();
+  }
   if (typeof showToast === "function") {
     showToast("Guest view active (read-only)", "info");
   }
@@ -1416,6 +1599,9 @@ function promptUserSessionMenu(currentName) {
     localStorage.removeItem("tc_is_5day");
     localStorage.removeItem("tc_cal_url");
     sessionStorage.removeItem("guest_mode");
+    if (typeof window.updateWeeklyHoursPill === "function") {
+      window.updateWeeklyHoursPill();
+    }
     showAppGateLogin();
   }
 }
