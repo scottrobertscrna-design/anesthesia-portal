@@ -816,7 +816,10 @@
     }
 
     // Run dynamic timer updater every 30 seconds
-    setInterval(updateObTimers, 30000);
+    setInterval(() => {
+      updateObTimers();
+      if (typeof updateWeeklyHoursPill === 'function') updateWeeklyHoursPill();
+    }, 30000);
 
     window.onload = () => {
       const picker = document.getElementById('entry-date-picker');
@@ -1079,6 +1082,48 @@
       }
     }
 
+    function findScheduledTodayRole(empName) {
+      if (!empName || !Array.isArray(cachedDaysList)) return null;
+      const now = new Date();
+      const realTodayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const todayDay = cachedDaysList.find(d => d && d.isoDateStr === realTodayIso);
+      if (!todayDay || todayDay.viewType === 'WEEKEND') return null;
+
+      const clean = s => String(s || '').split('(')[0].replace(/^(Dr\.|Doctor)\s+/i, '').trim().toLowerCase();
+      const target = clean(empName);
+      if (!target) return null;
+
+      const nonWorking = ['standby', 'holiday', 's', 'at home', 'off', 'vacation', 'vac', 'sick', 'pto', 'leave', 'closed'];
+
+      // Check LSC roster (respecting Nancy '(1500)' rule)
+      if (Array.isArray(todayDay.lsc)) {
+        for (const name of todayDay.lsc) {
+          if (String(name || '').toLowerCase().includes('nancy') && !String(name || '').includes('(1500)')) continue;
+          if (clean(name) === target) {
+            const role = (todayDay.coverageOverrides && todayDay.coverageOverrides[name]) ? todayDay.coverageOverrides[name] : 'LSC';
+            if (!nonWorking.includes(String(role).toLowerCase().trim())) {
+              return { role };
+            }
+          }
+        }
+      }
+
+      // Check numbered / hospital roster
+      if (Array.isArray(todayDay.numbered)) {
+        for (const e of todayDay.numbered) {
+          if (clean(e.name) === target) {
+            const numLower = String(e.num || '').toLowerCase().trim();
+            const role = (todayDay.coverageOverrides && todayDay.coverageOverrides[e.name]) ? todayDay.coverageOverrides[e.name] : String(e.num || '').trim();
+            if (role && !nonWorking.includes(String(role).toLowerCase().trim()) && !nonWorking.includes(numLower)) {
+              return { role };
+            }
+          }
+        }
+      }
+
+      return null;
+    }
+
     function updateWeeklyHoursPill() {
       const pill = document.getElementById('weekly-hours-pill');
       if (!pill) return;
@@ -1100,12 +1145,14 @@
       const isLocum = (localStorage.getItem('tc_is_locum') === 'true') || knownLocumNames.has(baseName);
       const picker = document.getElementById('entry-date-picker');
       const activeDateVal = picker ? picker.value : '';
+      const scheduledToday = findScheduledTodayRole(storedName);
 
-      const summary = computeWeeklyHoursSummary(allSignOffsList, storedName, isLocum, activeDateVal);
+      const summary = computeWeeklyHoursSummary(allSignOffsList, storedName, isLocum, activeDateVal, { scheduledToday });
       latestWeeklyHoursSummary = summary;
 
       const mainHrs = summary.isLocum ? summary.totalHours : summary.baseHours;
-      let html = `<span class="wh-main">⏱ ${mainHrs.toFixed(1)}h</span>`;
+      let html = summary.hasLiveShift ? `<span class="wh-live-dot" title="Includes live running hours for today"></span>` : '';
+      html += `<span class="wh-main">⏱ ${mainHrs.toFixed(1)}h</span>`;
       if (summary.otHours > 0) {
         html += `<span class="wh-chip wh-chip-ot">+${summary.otHours.toFixed(1)}h OT</span>`;
       }
@@ -1116,7 +1163,7 @@
       pill.innerHTML = html;
       pill.classList.toggle('has-ot', summary.otHours > 0);
       pill.style.display = 'inline-flex';
-      pill.title = `Week ${summary.rangeLabel} • Tap for breakdown`;
+      pill.title = `Week ${summary.rangeLabel}${summary.hasLiveShift ? ' (live clock running)' : ''} • Tap for breakdown`;
 
       const existingPop = document.getElementById('weekly-hours-popover');
       if (existingPop && existingPop.classList.contains('is-open')) {
@@ -1136,9 +1183,14 @@
       } else {
         rowsHtml = s.days.map(d => {
           const roleTag = d.role ? `<span class="wh-pop-role">${escHtml(d.role)}</span>` : '';
-          const valHtml = d.status === 'active'
-            ? `<span class="wh-pop-active">Active (${escHtml(d.arrivalTime)})</span>`
-            : `<span class="wh-pop-hrs">${d.hours.toFixed(1)}h${d.assumedArrival ? '*' : ''}</span>`;
+          let valHtml = '';
+          if (d.status === 'live') {
+            valHtml = `<span class="wh-pop-live">${d.hours.toFixed(1)}h live <span style="opacity:0.8; font-weight:500;">(${d.assumedArrival ? 'est 7:00 AM' : escHtml(d.arrivalTime)})</span></span>`;
+          } else if (d.status === 'active') {
+            valHtml = `<span class="wh-pop-active">Active (${escHtml(d.arrivalTime)})</span>`;
+          } else {
+            valHtml = `<span class="wh-pop-hrs">${d.hours.toFixed(1)}h${d.assumedArrival ? '*' : ''}</span>`;
+          }
           return `
             <div class="wh-pop-row">
               <div class="wh-pop-left">

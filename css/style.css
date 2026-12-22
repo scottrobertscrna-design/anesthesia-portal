@@ -1894,6 +1894,29 @@ input[type="date"],
   color: #34d399;
 }
 
+.wh-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: #34d399;
+  display: inline-block;
+  flex-shrink: 0;
+  animation: wh-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes wh-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+.wh-pop-live {
+  font-size: 0.76rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #34d399;
+  white-space: nowrap;
+}
+
 .wh-pop-footer {
   display: flex;
   justify-content: space-between;
@@ -1927,8 +1950,12 @@ input[type="date"],
     background: rgba(2, 132, 199, 0.14);
     color: #0369a1;
   }
-  .wh-pop-active {
+  .wh-pop-active,
+  .wh-pop-live {
     color: #047857;
+  }
+  .wh-live-dot {
+    background-color: #059669;
   }
   .weekly-hours-popover {
     box-shadow: 0 14px 28px rgba(15, 23, 42, 0.18);

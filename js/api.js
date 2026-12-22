@@ -354,13 +354,17 @@ function isPrnRoleShared(role) {
   return /(?:^|[^A-Z])PRN(?:[^A-Z]|$)/.test(String(role).trim().toUpperCase());
 }
 
-function computeWeeklyHoursSummary(allSignOffs, empName, isLocum, activeDateVal) {
+function computeWeeklyHoursSummary(allSignOffs, empName, isLocum, activeDateVal, options = {}) {
   let anchorDate = new Date();
   if (activeDateVal && /^\d{4}-\d{2}-\d{2}$/.test(String(activeDateVal).trim())) {
     const p = String(activeDateVal).trim().split("-");
     anchorDate = new Date(parseInt(p[0], 10), parseInt(p[1], 10) - 1, parseInt(p[2], 10));
   }
   anchorDate.setHours(0, 0, 0, 0);
+
+  const nowDate = (options && options.now instanceof Date) ? options.now : new Date();
+  const realTodayIso = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}-${String(nowDate.getDate()).padStart(2, "0")}`;
+  const nowMins = nowDate.getHours() * 60 + nowDate.getMinutes();
 
   const dayOfWeek = anchorDate.getDay();
   const distToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
@@ -397,6 +401,8 @@ function computeWeeklyHoursSummary(allSignOffs, empName, isLocum, activeDateVal)
 
   let baseHours = 0;
   let prnHours = 0;
+  let hasTodaySignOffRecord = false;
+  let hasLiveShift = false;
   const days = [];
 
   (allSignOffs || []).forEach(s => {
@@ -404,25 +410,49 @@ function computeWeeklyHoursSummary(allSignOffs, empName, isLocum, activeDateVal)
     const matchesWeek = s.isoDate ? isoSet.has(s.isoDate) : dateStrSet.has(s.dateStr);
     if (!matchesWeek) return;
 
-    const meta = dayMetaByKey[s.isoDate] || dayMetaByKey[s.dateStr] || { order: 99, dayShort: "", dateLabel: s.dateStr || "" };
+    const meta = dayMetaByKey[s.isoDate] || dayMetaByKey[s.dateStr] || { order: 99, iso: "", dayShort: "", dateLabel: s.dateStr || "" };
+    const isTodayRecord = s.isoDate ? (s.isoDate === realTodayIso) : (meta.iso === realTodayIso);
+    if (isTodayRecord) hasTodaySignOffRecord = true;
+
     const isPrn = !isLocum && isPrnRoleShared(s.role);
     let arrMin = parseTimeAmPmShared(s.arrivalTime);
     const depMin = parseTimeAmPmShared(s.time);
     let assumedArrival = false;
 
     if (arrMin !== null && depMin === null) {
-      days.push({
-        order: meta.order,
-        dayShort: meta.dayShort,
-        dateLabel: meta.dateLabel,
-        role: s.role || "",
-        isPrn,
-        status: "active",
-        hours: 0,
-        arrivalTime: s.arrivalTime || "",
-        departTime: "",
-        assumedArrival: false
-      });
+      if (isTodayRecord) {
+        const liveHrs = Math.max(0, Math.min(14, (nowMins - arrMin) / 60));
+        if (liveHrs > 0) {
+          if (isPrn) prnHours += liveHrs;
+          else baseHours += liveHrs;
+        }
+        hasLiveShift = true;
+        days.push({
+          order: meta.order,
+          dayShort: meta.dayShort,
+          dateLabel: meta.dateLabel,
+          role: s.role || "",
+          isPrn,
+          status: "live",
+          hours: Number(liveHrs.toFixed(1)),
+          arrivalTime: s.arrivalTime || "",
+          departTime: "",
+          assumedArrival: false
+        });
+      } else {
+        days.push({
+          order: meta.order,
+          dayShort: meta.dayShort,
+          dateLabel: meta.dateLabel,
+          role: s.role || "",
+          isPrn,
+          status: "active",
+          hours: 0,
+          arrivalTime: s.arrivalTime || "",
+          departTime: "",
+          assumedArrival: false
+        });
+      }
       return;
     }
 
@@ -452,6 +482,31 @@ function computeWeeklyHoursSummary(allSignOffs, empName, isLocum, activeDateVal)
     }
   });
 
+  // Case B: No sign-off yet today, but user is scheduled on an active working shift -> assume 7:00 AM once past 7:00 AM
+  if (!hasTodaySignOffRecord && isoSet.has(realTodayIso) && options && options.scheduledToday && options.scheduledToday.role) {
+    if (nowMins > 420) {
+      const schedRole = options.scheduledToday.role;
+      const isPrn = !isLocum && isPrnRoleShared(schedRole);
+      const liveHrs = Math.max(0, Math.min(14, (nowMins - 420) / 60));
+      if (isPrn) prnHours += liveHrs;
+      else baseHours += liveHrs;
+      hasLiveShift = true;
+      const meta = dayMetaByKey[realTodayIso];
+      days.push({
+        order: meta.order,
+        dayShort: meta.dayShort,
+        dateLabel: meta.dateLabel,
+        role: schedRole,
+        isPrn,
+        status: "live",
+        hours: Number(liveHrs.toFixed(1)),
+        arrivalTime: "7:00 AM",
+        departTime: "",
+        assumedArrival: true
+      });
+    }
+  }
+
   days.sort((a, b) => a.order - b.order);
   const otHours = (!isLocum && baseHours > 40) ? (baseHours - 40) : 0;
   const totalHours = baseHours + prnHours;
@@ -461,6 +516,7 @@ function computeWeeklyHoursSummary(allSignOffs, empName, isLocum, activeDateVal)
     otHours: Number(otHours.toFixed(1)),
     prnHours: Number(prnHours.toFixed(1)),
     totalHours: Number(totalHours.toFixed(1)),
+    hasLiveShift,
     isLocum: !!isLocum,
     rangeLabel,
     days
