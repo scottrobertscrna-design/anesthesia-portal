@@ -3186,36 +3186,68 @@
       return res;
     }
 
-    function getNextMonday(dateStr) {
-      if (!dateStr) return null;
-      let parseStr = dateStr;
-      let startStr = dateStr;
-      if (dateStr.includes("-")) {
-        const rParts = dateStr.split("-");
-        startStr = rParts[0].trim();
-        parseStr = rParts[1].trim();
-      }
-
-      const startParts = startStr.split("/");
-      if (startParts.length < 2) return null;
-      const startMonth = parseInt(startParts[0], 10) - 1;
-      const startDay = parseInt(startParts[1], 10);
-      const startYear = startParts[2] ? parseInt(startParts[2], 10) : new Date().getFullYear();
-      const rawStart = new Date(startYear, startMonth, startDay);
-      if (isNaN(rawStart.getTime())) return null;
-
-      // Always guarantee startMonday is aligned to Monday (e.g. 6/28 Sunday becomes 6/29 Monday)
-      const startMonday = getTrueMonday(rawStart);
-
-      const parts = parseStr.split("/");
-      if (parts.length < 2) return startMonday;
+    function parseMonthDayWithYear(partStr, refDate = new Date()) {
+      if (!partStr) return null;
+      const parts = String(partStr).trim().split("/");
+      if (parts.length < 2) return null;
       const month = parseInt(parts[0], 10) - 1;
       const day = parseInt(parts[1], 10);
-      const year = parts[2] ? parseInt(parts[2], 10) : new Date().getFullYear();
-      const lastEnd = new Date(year, month, day);
-      if (isNaN(lastEnd.getTime())) return startMonday;
+      if (isNaN(month) || isNaN(day) || month < 0 || month > 11 || day < 1 || day > 31) return null;
 
-      const today = new Date();
+      let hasExplicitYear = false;
+      let year = refDate.getFullYear();
+      if (parts[2] !== undefined && String(parts[2]).trim() !== "") {
+        hasExplicitYear = true;
+        year = parseInt(parts[2], 10);
+        if (year < 100) year += 2000;
+      }
+
+      const d = new Date(year, month, day, 12, 0, 0, 0);
+      if (isNaN(d.getTime())) return null;
+
+      if (!hasExplicitYear) {
+        const diffDays = (d.getTime() - refDate.getTime()) / (1000 * 60 * 60 * 24);
+        if (diffDays > 60) {
+          d.setFullYear(d.getFullYear() - 1);
+        }
+      }
+      return { date: d, hasExplicitYear };
+    }
+
+    function parseMonthDayRange(rangeStr, refDate = new Date()) {
+      if (!rangeStr) return null;
+      const str = String(rangeStr).trim();
+      if (!str) return null;
+
+      if (str.includes("-")) {
+        const rParts = str.split("-");
+        const startObj = parseMonthDayWithYear(rParts[0].trim(), refDate);
+        const endObj = parseMonthDayWithYear(rParts[1].trim(), refDate);
+        if (!startObj && !endObj) return null;
+        let start = startObj ? startObj.date : endObj.date;
+        const end = endObj ? endObj.date : startObj.date;
+
+        if (startObj && !startObj.hasExplicitYear && start.getTime() > end.getTime()) {
+          start = new Date(start.getFullYear() - 1, start.getMonth(), start.getDate(), 12, 0, 0, 0);
+        }
+        return { start, end };
+      }
+
+      const single = parseMonthDayWithYear(str, refDate);
+      if (!single) return null;
+      return { start: single.date, end: single.date };
+    }
+
+    function getNextMonday(dateStr, refDate = new Date()) {
+      const parsed = parseMonthDayRange(dateStr, refDate);
+      if (!parsed) return null;
+
+      // Always guarantee startMonday is aligned to Monday (e.g. 6/28 Sunday becomes 6/29 Monday)
+      const startMonday = getTrueMonday(parsed.start);
+      const lastEnd = parsed.end;
+      if (!lastEnd || isNaN(lastEnd.getTime())) return startMonday;
+
+      const today = refDate;
       const mostRecentFriday = getMostRecentFridayBefore(today);
 
       const lastEndMonday = getTrueMonday(lastEnd);
@@ -3238,21 +3270,12 @@
       }
     }
 
-    function getNextPullRange(rangeStr) {
-      if (!rangeStr) return null;
-      const parts = rangeStr.split("-");
-      if (parts.length < 2) return null;
-      const endPart = parts[1].trim();
-      const endSubparts = endPart.split("/");
-      if (endSubparts.length < 2) return null;
-      const month = parseInt(endSubparts[0], 10) - 1;
-      const day = parseInt(endSubparts[1], 10);
-      const year = endSubparts[2] ? parseInt(endSubparts[2], 10) : new Date().getFullYear();
-      const lastEnd = new Date(year, month, day);
-      if (isNaN(lastEnd.getTime())) return null;
-      const nextStart = new Date(lastEnd);
+    function getNextPullRange(rangeStr, refDate = new Date()) {
+      const parsed = parseMonthDayRange(rangeStr, refDate);
+      if (!parsed || !parsed.end || isNaN(parsed.end.getTime())) return null;
+      const nextStart = new Date(parsed.end.getFullYear(), parsed.end.getMonth(), parsed.end.getDate(), 12, 0, 0, 0);
       nextStart.setDate(nextStart.getDate() + 1);
-      const nextEnd = new Date();
+      const nextEnd = new Date(refDate.getFullYear(), refDate.getMonth(), refDate.getDate(), 12, 0, 0, 0);
       return { start: nextStart, end: nextEnd };
     }
 
@@ -3393,29 +3416,19 @@
       if (res.lastPullRange) {
         const nextPull = getNextPullRange(res.lastPullRange);
         if (nextPull) {
-          prnStart.value = nextPull.start.toISOString().split('T')[0];
-          prnEnd.value = nextPull.end.toISOString().split('T')[0];
+          prnStart.value = formatDateLocalYYYYMMDD(nextPull.start);
+          prnEnd.value = formatDateLocalYYYYMMDD(nextPull.end);
           pullDatesSet = true;
         }
       }
 
       // Fallback: If no pull range is set but a last fill range is available, default to that range
       if (!pullDatesSet && res.lastFillDate && res.lastFillDate.includes("-")) {
-        const fillParts = res.lastFillDate.split("-");
-        if (fillParts.length === 2) {
-          const startParts = fillParts[0].trim().split("/");
-          const endParts = fillParts[1].trim().split("/");
-          if (startParts.length >= 2 && endParts.length >= 2) {
-            const startYear = startParts[2] ? parseInt(startParts[2], 10) : new Date().getFullYear();
-            const endYear = endParts[2] ? parseInt(endParts[2], 10) : new Date().getFullYear();
-            const startDate = new Date(startYear, parseInt(startParts[0], 10) - 1, parseInt(startParts[1], 10));
-            const endDate = new Date(endYear, parseInt(endParts[0], 10) - 1, parseInt(endParts[1], 10));
-            if (!isNaN(startDate.getTime()) && !isNaN(endDate.getTime())) {
-              prnStart.value = startDate.toISOString().split('T')[0];
-              prnEnd.value = endDate.toISOString().split('T')[0];
-              pullDatesSet = true;
-            }
-          }
+        const parsedFill = parseMonthDayRange(res.lastFillDate);
+        if (parsedFill && parsedFill.start && parsedFill.end) {
+          prnStart.value = formatDateLocalYYYYMMDD(parsedFill.start);
+          prnEnd.value = formatDateLocalYYYYMMDD(parsedFill.end);
+          pullDatesSet = true;
         }
       }
 
@@ -3424,8 +3437,8 @@
         const today = new Date();
         const lastMonth = new Date(today.getFullYear(), today.getMonth() - 1, 24);
         const currentMonth = new Date(today.getFullYear(), today.getMonth(), 24);
-        prnStart.value = lastMonth.toISOString().split('T')[0];
-        prnEnd.value = currentMonth.toISOString().split('T')[0];
+        prnStart.value = formatDateLocalYYYYMMDD(lastMonth);
+        prnEnd.value = formatDateLocalYYYYMMDD(currentMonth);
       }
 
       // Re-enable everything
