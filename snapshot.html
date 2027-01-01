@@ -923,10 +923,20 @@
     });
 
     let lastGiUserActionTime = 0;
+    let pendingGiActions = 0;
+    let lastGiMutationCompletedAt = 0;
+    let pollQueuedAfterCurrent = false;
 
-    async function pollSignOffs() {
-      if (isPollInProgress) return;
+    async function pollSignOffs(options = {}) {
+      if (isPollInProgress) {
+        if (options && options.queueIfBusy) {
+          pollQueuedAfterCurrent = true;
+        }
+        return;
+      }
       isPollInProgress = true;
+      const pollStartTime = Date.now();
+      const shouldIgnoreGiPoll = () => (pendingGiActions > 0) || (pollStartTime < lastGiMutationCompletedAt) || (Date.now() - lastGiUserActionTime < 4000);
       setSyncStatus('syncing');
       try {
         const picker = document.getElementById('entry-date-picker');
@@ -970,10 +980,13 @@
               }
               if (update.giWorkupStatesByDate && update.giWorkupStatesByDate[day.dateStr]) {
                 const newGi = update.giWorkupStatesByDate[day.dateStr];
-                if (Date.now() - lastGiUserActionTime >= 4000) {
+                if (!shouldIgnoreGiPoll()) {
                   if (JSON.stringify(day.giWorkup || null) !== JSON.stringify(newGi || null)) {
+                    const assignmentsChanged = giAssignmentsChanged(day.giWorkup, newGi);
                     day.giWorkup = newGi;
-                    needsReRender = true;
+                    if (assignmentsChanged) {
+                      needsReRender = true;
+                    }
                   }
                 }
               }
@@ -1060,7 +1073,7 @@
         }
 
         syncCheckboxes(update.signOffs, update.breakLunchStatesByDate);
-        if (update.giWorkupStatesByDate) {
+        if (update.giWorkupStatesByDate && !shouldIgnoreGiPoll()) {
           syncGiWorkups(update.giWorkupStatesByDate);
         }
         updateObTimers();
@@ -1078,7 +1091,12 @@
         setSyncStatus('error');
       } finally {
         isPollInProgress = false;
-        scheduleNextPoll(12000);
+        if (pollQueuedAfterCurrent) {
+          pollQueuedAfterCurrent = false;
+          pollSignOffs();
+        } else {
+          scheduleNextPoll(12000);
+        }
       }
     }
 
@@ -1417,7 +1435,7 @@
         updateWeeklyHoursPill();
 
         // Background sync to ensure secondary state stays updated
-        pollSignOffs();
+        pollSignOffs({ queueIfBusy: true });
 
         const debugFooter = document.getElementById('debug-log-footer');
         if (debugFooter && cachedData && cachedData[0]) {
@@ -1597,6 +1615,33 @@
       }
     }
 
+    function giAssignmentsChanged(oldGi, newGi) {
+      const getTotal = (g) => (g && g.totalPages) || ((g && Array.isArray(g.pages) && g.pages.length) || 3);
+      if (getTotal(oldGi) !== getTotal(newGi)) return true;
+
+      const normalize = (g) => ((g && Array.isArray(g.pages)) ? g.pages : [])
+        .map(p => `${parseInt(p.page, 10)}:${String(p.assignee || '').trim().toLowerCase()}`)
+        .sort();
+
+      const a = normalize(oldGi);
+      const b = normalize(newGi);
+      if (a.length !== b.length) return true;
+      for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return true;
+      }
+      return false;
+    }
+
+    function computeGiOverallStatus(giWorkupObj) {
+      const pages = (giWorkupObj && Array.isArray(giWorkupObj.pages)) ? giWorkupObj.pages : [];
+      const completedCount = pages.filter(item => item.status === 'completed').length;
+      const hasAssignments = pages.some(item => !!item.assignee);
+      const totalCount = (giWorkupObj && giWorkupObj.totalPages) || pages.length || 3;
+      if (completedCount === totalCount && totalCount > 0) return 'completed';
+      if (completedCount > 0 || hasAssignments) return 'started';
+      return 'not_started';
+    }
+
     function syncGiWorkups(giWorkupStatesByDate) {
       if (!giWorkupStatesByDate) return;
       document.querySelectorAll('.btn-gi-split').forEach(btn => {
@@ -1609,70 +1654,111 @@
         updateGiButtonDom(btn, status, updatedAt, updatedBy, giState);
       });
 
-      // Also sync row-level GI page buttons in staff entries
-      document.querySelectorAll('.btn-gi-row').forEach(rowBtn => {
-        const dateStr = rowBtn.dataset.date;
-        const pageNum = parseInt(rowBtn.dataset.page, 10);
+      // Also sync row-level GI emoji toggles in place without full-card re-render
+      const affectedBadges = new Set();
+      document.querySelectorAll('.gi-emoji-toggle[data-date][data-page]').forEach(el => {
+        const dateStr = el.dataset.date;
+        const pageNum = parseInt(el.dataset.page, 10);
         const giState = giWorkupStatesByDate[dateStr];
-        if (giState && giState.pages) {
-          const pageObj = giState.pages.find(p => parseInt(p.page, 10) === pageNum);
-          if (pageObj) {
-            const isDone = pageObj.status === 'completed';
-            rowBtn.className = `button is-small btn-gi-row ${isDone ? 'is-completed' : 'is-pending'}`;
-            rowBtn.innerHTML = isDone ? `✨ GI P${pageNum} Done` : `💩 GI Page ${pageNum}`;
-            rowBtn.title = isDone ? `Page ${pageNum} complete. Click to mark pending.` : `Page ${pageNum} assigned. Click to mark complete!`;
-          }
-        }
+        if (!giState || !Array.isArray(giState.pages)) return;
+        const pageObj = giState.pages.find(p => parseInt(p.page, 10) === pageNum);
+        if (!pageObj) return;
+        const isDone = pageObj.status === 'completed';
+        el.className = `gi-emoji-toggle ${isDone ? 'is-done' : 'is-pending'}`;
+        el.textContent = isDone ? '✨' : '💩';
+        el.title = `GI Page ${pageNum} (${isDone ? 'Done' : 'Pending'}). Click to toggle!`;
+        const badge = el.closest('.num-badge');
+        if (badge) affectedBadges.add(badge);
+      });
+      affectedBadges.forEach(badge => {
+        badge.classList.toggle('has-gi-pending', !!badge.querySelector('.gi-emoji-toggle.is-pending'));
       });
     }
 
     async function toggleRowGiPage(btn, dateStr, pageNum) {
       if (isScrolling) return;
+      pendingGiActions++;
       lastGiUserActionTime = Date.now();
-      const isCurrentlyDone = btn.classList.contains('is-done') || btn.classList.contains('is-completed') || (btn.innerText && btn.innerText.includes('✨'));
+      const isCurrentlyDone = btn.classList.contains('is-done') || btn.classList.contains('is-completed') || (btn.textContent && btn.textContent.includes('✨'));
       const nextIsDone = !isCurrentlyDone;
       const activeUserName = localStorage.getItem("tc_name") || "Guest";
 
-      // Optimistic UI update on the emoji element
-      btn.innerText = nextIsDone ? '✨' : '💩';
+      // Capture only this page's previous state so concurrent taps don't clobber each other
+      const day = cachedDaysList ? cachedDaysList.find(d => d && d.dateStr === dateStr) : null;
+      const localPage = (day && day.giWorkup && Array.isArray(day.giWorkup.pages))
+        ? day.giWorkup.pages.find(item => parseInt(item.page, 10) === parseInt(pageNum, 10))
+        : null;
+      const prevPageSnapshot = localPage ? {
+        status: localPage.status,
+        completedBy: localPage.completedBy,
+        completedAt: localPage.completedAt
+      } : null;
+
+      // Optimistic UI update on the emoji element & parent badge
+      btn.textContent = nextIsDone ? '✨' : '💩';
       btn.className = `gi-emoji-toggle ${nextIsDone ? 'is-done' : 'is-pending'}`;
       btn.title = `GI Page ${pageNum} (${nextIsDone ? 'Done' : 'Pending'}). Click to toggle!`;
+      const parentBadge = btn.closest('.num-badge');
+      if (parentBadge) {
+        parentBadge.classList.toggle('has-gi-pending', !!parentBadge.querySelector('.gi-emoji-toggle.is-pending'));
+      }
 
       // Update in memory immediately for instantaneous local feedback
-      if (cachedDaysList) {
-        const day = cachedDaysList.find(d => d && d.dateStr === dateStr);
-        if (day && day.giWorkup && day.giWorkup.pages) {
-          const p = day.giWorkup.pages.find(item => parseInt(item.page, 10) === parseInt(pageNum, 10));
-          if (p) {
-            p.status = nextIsDone ? 'completed' : 'pending';
-            p.completedBy = nextIsDone ? activeUserName : '';
-            p.completedAt = nextIsDone ? new Date().toISOString() : '';
-          }
-          const completedCount = day.giWorkup.pages.filter(item => item.status === 'completed').length;
-          const totalCount = day.giWorkup.totalPages || day.giWorkup.pages.length || 3;
-          if (completedCount === totalCount && totalCount > 0) {
-            day.giWorkup.status = 'completed';
-          } else if (completedCount > 0) {
-            day.giWorkup.status = 'started';
-          }
-          cachedData = cachedDaysList.filter(d => d !== null);
-          const giStateMap = {};
-          giStateMap[dateStr] = day.giWorkup;
-          syncGiWorkups(giStateMap);
+      if (day && day.giWorkup && Array.isArray(day.giWorkup.pages)) {
+        if (localPage) {
+          localPage.status = nextIsDone ? 'completed' : 'pending';
+          localPage.completedBy = nextIsDone ? activeUserName : '';
+          localPage.completedAt = nextIsDone ? new Date().toISOString() : '';
         }
+        day.giWorkup.status = computeGiOverallStatus(day.giWorkup);
+        cachedData = cachedDaysList.filter(d => d !== null);
+        syncGiWorkups({ [dateStr]: day.giWorkup });
       }
+
+      const revertLocalPage = () => {
+        if (day && day.giWorkup && Array.isArray(day.giWorkup.pages)) {
+          const targetPage = day.giWorkup.pages.find(item => parseInt(item.page, 10) === parseInt(pageNum, 10));
+          if (targetPage && prevPageSnapshot) {
+            targetPage.status = prevPageSnapshot.status;
+            targetPage.completedBy = prevPageSnapshot.completedBy;
+            targetPage.completedAt = prevPageSnapshot.completedAt;
+          }
+          day.giWorkup.status = computeGiOverallStatus(day.giWorkup);
+          cachedData = cachedDaysList.filter(d => d !== null);
+          syncGiWorkups({ [dateStr]: day.giWorkup });
+        } else {
+          btn.textContent = isCurrentlyDone ? '✨' : '💩';
+          btn.className = `gi-emoji-toggle ${isCurrentlyDone ? 'is-done' : 'is-pending'}`;
+          btn.title = `GI Page ${pageNum} (${isCurrentlyDone ? 'Done' : 'Pending'}). Click to toggle!`;
+          if (parentBadge) {
+            parentBadge.classList.toggle('has-gi-pending', !!parentBadge.querySelector('.gi-emoji-toggle.is-pending'));
+          }
+        }
+      };
 
       try {
         const res = await callApi("completeGiPage", {
           dateStr: dateStr,
+          isoDateStr: (day && day.isoDateStr) || "",
           pageNum: pageNum,
           isComplete: nextIsDone,
           userName: activeUserName
         });
         if (res && res.success) {
-          if (cachedDaysList) {
-            const day = cachedDaysList.find(d => d && d.dateStr === dateStr);
-            if (day && day.giWorkup && day.giWorkup.pages && res.state && res.state.pages) {
+          let needsAssignmentRender = false;
+          if (day && day.giWorkup && Array.isArray(day.giWorkup.pages) && res.state && Array.isArray(res.state.pages)) {
+            needsAssignmentRender = giAssignmentsChanged(day.giWorkup, res.state);
+            if (needsAssignmentRender) {
+              const mergedState = JSON.parse(JSON.stringify(res.state));
+              const mergedPage = mergedState.pages.find(p => parseInt(p.page, 10) === parseInt(pageNum, 10));
+              if (mergedPage) {
+                mergedPage.status = nextIsDone ? 'completed' : 'pending';
+                mergedPage.completedBy = nextIsDone ? activeUserName : '';
+                mergedPage.completedAt = nextIsDone ? new Date().toISOString() : '';
+              }
+              mergedState.status = computeGiOverallStatus(mergedState);
+              day.giWorkup = mergedState;
+            } else {
               // Smart merge: update metadata and specific page from server, preserving other locally updated pages
               const sPage = res.state.pages.find(p => parseInt(p.page, 10) === parseInt(pageNum, 10));
               const lPage = day.giWorkup.pages.find(p => parseInt(p.page, 10) === parseInt(pageNum, 10));
@@ -1681,36 +1767,34 @@
                 lPage.completedBy = sPage.completedBy;
                 lPage.completedAt = sPage.completedAt;
               }
-              const completedCount = day.giWorkup.pages.filter(item => item.status === 'completed').length;
-              const totalCount = day.giWorkup.totalPages || day.giWorkup.pages.length || 3;
-              if (completedCount === totalCount && totalCount > 0) {
-                day.giWorkup.status = 'completed';
-              } else if (completedCount > 0) {
-                day.giWorkup.status = 'started';
-              } else {
-                day.giWorkup.status = 'not_started';
-              }
+              day.giWorkup.status = computeGiOverallStatus(day.giWorkup);
               day.giWorkup.updatedAt = res.state.updatedAt;
               day.giWorkup.updatedBy = res.state.updatedBy;
-            } else if (day) {
-              day.giWorkup = res.state;
             }
             cachedData = cachedDaysList.filter(d => d !== null);
-          }
-          render(cachedData);
-          showToast(nextIsDone ? `GI Page ${pageNum} marked Complete! ✨` : `GI Page ${pageNum} marked Pending.`, "success");
-        } else {
-          // Revert optimistic update on failure
-          if (cachedDaysList) {
+            if (needsAssignmentRender) {
+              render(cachedData);
+            } else {
+              syncGiWorkups({ [dateStr]: day.giWorkup });
+            }
+          } else if (day && res.state) {
+            day.giWorkup = res.state;
+            cachedData = cachedDaysList.filter(d => d !== null);
             render(cachedData);
           }
-          showToast("Error updating GI Page: " + (res.error || "unknown error"), "danger");
+          showToast(nextIsDone ? `GI Page ${pageNum} marked Complete! ✨` : `GI Page ${pageNum} marked Pending.`, "success");
+        } else {
+          revertLocalPage();
+          showToast("Error updating GI Page: " + ((res && res.error) || "unknown error"), "danger");
         }
       } catch (err) {
-        if (cachedDaysList) {
-          render(cachedData);
-        }
+        revertLocalPage();
         showToast("Action failed: " + err.message, "danger");
+      } finally {
+        pendingGiActions = Math.max(0, pendingGiActions - 1);
+        const doneNow = Date.now();
+        lastGiMutationCompletedAt = doneNow;
+        lastGiUserActionTime = doneNow;
       }
     }
 
@@ -1888,14 +1972,17 @@
     }
 
     async function saveGiPagesModal() {
+      pendingGiActions++;
       lastGiUserActionTime = Date.now();
       const btn = document.getElementById('btn-save-gi-pages');
       if (btn) btn.classList.add('is-loading');
       const activeUserName = localStorage.getItem("tc_name") || "Guest";
+      const modalDay = (cachedDaysList || []).find(d => d && d.dateStr === activeModalGiDateStr);
 
       try {
         const res = await callApi("updateGiPages", {
           dateStr: activeModalGiDateStr,
+          isoDateStr: (modalDay && modalDay.isoDateStr) || "",
           totalPages: tempModalGiTotalPages,
           pages: tempModalGiPages,
           userName: activeUserName
@@ -1913,16 +2000,22 @@
           closeGiPagesModal();
           showToast("GI Workup pages saved! 📑", "success");
         } else {
-          showToast("Error saving GI pages: " + (res.error || "unknown error"), "danger");
+          showToast("Error saving GI pages: " + ((res && res.error) || "unknown error"), "danger");
         }
       } catch (err) {
         if (btn) btn.classList.remove('is-loading');
         showToast("Save failed: " + err.message, "danger");
+      } finally {
+        pendingGiActions = Math.max(0, pendingGiActions - 1);
+        const doneNow = Date.now();
+        lastGiMutationCompletedAt = doneNow;
+        lastGiUserActionTime = doneNow;
       }
     }
 
     async function cycleGiWorkup(btnContainer, dateStr) {
       if (isScrolling) return;
+      pendingGiActions++;
       lastGiUserActionTime = Date.now();
       const currentStatus = btnContainer ? (btnContainer.dataset.status || 'not_started') : 'not_started';
       let nextStatus = 'started';
@@ -1944,14 +2037,13 @@
       try {
         const res = await callApi("toggleGiWorkup", {
           dateStr: dateStr,
+          isoDateStr: (day && day.isoDateStr) || "",
           nextState: nextStatus,
           userName: activeUserName
         });
         if (btnContainer) btnContainer.classList.remove('is-loading');
         if (res && res.success) {
-          const serverStatus = (res.state && res.state.status) || nextStatus;
-          const serverUpdatedAt = (res.state && res.state.updatedAt) || '';
-          const serverUpdatedBy = (res.state && res.state.updatedBy) || activeUserName;
+          const assignmentsChanged = giAssignmentsChanged(currentGiObj, res.state);
           if (cachedDaysList) {
             const d = cachedDaysList.find(item => item && item.dateStr === dateStr);
             if (d) {
@@ -1959,18 +2051,27 @@
             }
             cachedData = cachedDaysList.filter(item => item !== null);
           }
-          const giStateMap = {};
-          giStateMap[dateStr] = res.state;
-          syncGiWorkups(giStateMap);
+          if (assignmentsChanged) {
+            render(cachedData);
+          } else {
+            const giStateMap = {};
+            giStateMap[dateStr] = res.state;
+            syncGiWorkups(giStateMap);
+          }
           showToast("GI Workup updated!", "success");
         } else {
           updateGiButtonDom(btnContainer, currentStatus, '', '', currentGiObj);
-          showToast("Error updating GI Workup: " + (res.error || "unknown error"), "danger");
+          showToast("Error updating GI Workup: " + ((res && res.error) || "unknown error"), "danger");
         }
       } catch (err) {
         if (btnContainer) btnContainer.classList.remove('is-loading');
         updateGiButtonDom(btnContainer, currentStatus, '', '', currentGiObj);
         showToast("Action failed: " + err.message, "danger");
+      } finally {
+        pendingGiActions = Math.max(0, pendingGiActions - 1);
+        const doneNow = Date.now();
+        lastGiMutationCompletedAt = doneNow;
+        lastGiUserActionTime = doneNow;
       }
     }
 
@@ -2627,6 +2728,8 @@
               const giBadgeContent = assignedGiPages.length > 0
                 ? assignedGiPages.map(p => `
                     <span class="gi-emoji-toggle ${p.status === 'completed' ? 'is-done' : 'is-pending'}" 
+                          data-date="${day.dateStr}"
+                          data-page="${p.page}"
                           onclick="event.stopPropagation(); toggleRowGiPage(this, '${day.dateStr}', ${p.page})"
                           title="GI Page ${p.page} (${p.status === 'completed' ? 'Done' : 'Pending'}). Click to toggle!">
                       ${p.status === 'completed' ? '✨' : '💩'}
@@ -2738,6 +2841,8 @@
                 const giBadgeContent = assignedGiPages.length > 0
                   ? assignedGiPages.map(p => `
                       <span class="gi-emoji-toggle ${p.status === 'completed' ? 'is-done' : 'is-pending'}" 
+                            data-date="${day.dateStr}"
+                            data-page="${p.page}"
                             onclick="event.stopPropagation(); toggleRowGiPage(this, '${day.dateStr}', ${p.page})"
                             title="GI Page ${p.page} (${p.status === 'completed' ? 'Done' : 'Pending'}). Click to toggle!">
                         ${p.status === 'completed' ? '✨' : '💩'}
@@ -4144,11 +4249,22 @@
       // Auto-reload the page when a new service worker takes control (e.g. cache bump)
       let refreshing = false;
       navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (!refreshing) {
-          refreshing = true;
-          console.log('New service worker activated. Reloading...');
-          window.location.reload();
-        }
+        if (refreshing) return;
+        refreshing = true;
+        const hasPendingMutations = () =>
+          (typeof pendingGiActions !== 'undefined' && pendingGiActions > 0) ||
+          (typeof pendingRows !== 'undefined' && pendingRows.size > 0) ||
+          (typeof pendingStandbySaves !== 'undefined' && pendingStandbySaves.size > 0);
+        const waitStartedAt = Date.now();
+        const tryReload = () => {
+          if (!hasPendingMutations() || Date.now() - waitStartedAt >= 5000) {
+            console.log('New service worker activated. Reloading...');
+            window.location.reload();
+          } else {
+            setTimeout(tryReload, 250);
+          }
+        };
+        tryReload();
       });
 
       navigator.serviceWorker.getRegistrations().then(registrations => {
